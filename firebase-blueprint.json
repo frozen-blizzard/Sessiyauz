@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student profile, academic details, language preference, and future plan quotas.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "university": { "type": "string", "maxLength": 160 },
+        "faculty": { "type": "string", "maxLength": 160 },
+        "course": { "type": "string", "maxLength": 32 },
+        "language": { "type": "string", "enum": ["uz", "ru", "en"] },
+        "plan": { "type": "string", "enum": ["free", "premium"] },
+        "aiUsedThisMonth": { "type": "number" },
+        "aiMonthlyLimit": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "language", "plan", "aiUsedThisMonth", "aiMonthlyLimit", "createdAt", "updatedAt"]
+    },
+    "StudyDocument": {
+      "title": "StudyDocument",
+      "description": "Metadata for an uploaded student exam document and extraction summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "fileType": { "type": "string", "enum": ["pdf", "docx", "txt", "pptx", "jpg", "png", "other"] },
+        "fileSize": { "type": "number" },
+        "subject": { "type": "string", "maxLength": 120 },
+        "rawTextExcerpt": { "type": "string", "maxLength": 20000 },
+        "questionCount": { "type": "number" },
+        "verifiedCount": { "type": "number" },
+        "hasOriginalAnswerKey": { "type": "boolean" },
+        "verificationMode": { "type": "string", "enum": ["unset", "manual", "ai_suggest", "ai_compare"] },
+        "status": { "type": "string", "enum": ["uploaded", "extracted", "verifying", "verified", "error"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "fileName", "fileType", "fileSize", "subject", "questionCount", "verifiedCount", "hasOriginalAnswerKey", "verificationMode", "status", "createdAt", "updatedAt"]
+    },
+    "QuestionItem": {
+      "title": "QuestionItem",
+      "description": "Single extracted or AI-generated multiple-choice question with original and verified answer keys.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "number": { "type": "number" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "options": { "type": "array" },
+        "source": { "type": "string", "enum": ["document", "ai_generated"] },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard", "unspecified"] },
+        "originalAnswerId": { "type": "string", "maxLength": 16 },
+        "aiSuggestedAnswerId": { "type": "string", "maxLength": 16 },
+        "aiConfidence": { "type": "string", "enum": ["high", "medium", "uncertain", "none"] },
+        "aiExplanation": { "type": "string", "maxLength": 2000 },
+        "finalAnswerId": { "type": "string", "maxLength": 16 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "disagreement"] },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "docId", "number", "text", "options", "source", "difficulty", "originalAnswerId", "aiSuggestedAnswerId", "aiConfidence", "aiExplanation", "finalAnswerId", "verificationStatus", "explanation", "createdAt", "updatedAt"]
+    },
+    "GeneratedTest": {
+      "title": "GeneratedTest",
+      "description": "Configured practice or exam test linked to a verified document question bank.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "questionCount": { "type": "number" },
+        "timeLimitMinutes": { "type": "number" },
+        "randomizeQuestions": { "type": "boolean" },
+        "randomizeOptions": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["practice", "exam"] },
+        "status": { "type": "string", "enum": ["ready", "in_progress", "completed"] },
+        "lastScorePercent": { "type": "number" },
+        "attemptCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "docId", "title", "subject", "questionCount", "timeLimitMinutes", "randomizeQuestions", "randomizeOptions", "mode", "status", "lastScorePercent", "attemptCount", "createdAt", "updatedAt"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Student attempt state, selected answers map, and final scoring analytics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["practice", "exam"] },
+        "questionIds": { "type": "array" },
+        "answers": { "type": "object" },
+        "optionOrderSeed": { "type": "number" },
+        "randomizeOptions": { "type": "boolean" },
+        "currentIndex": { "type": "number" },
+        "timeLimitSeconds": { "type": "number" },
+        "remainingSeconds": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "unansweredCount": { "type": "number" },
+        "scorePercent": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "testId", "docId", "testTitle", "subject", "mode", "questionIds", "answers", "optionOrderSeed", "randomizeOptions", "currentIndex", "timeLimitSeconds", "remainingSeconds", "timeSpentSeconds", "totalQuestions", "correctCount", "incorrectCount", "unansweredCount", "scorePercent", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student profiles isolated strictly to the authenticated owner."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/StudyDocument" },
+      "description": "Student-owned uploaded document records and extraction metadata."
+    },
+    "/documents/{docId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionItem" },
+      "description": "Subcollection of extracted and AI-generated questions owned by the parent document owner."
+    },
+    "/tests/{testId}": {
+      "schema": { "$ref": "#/entities/GeneratedTest" },
+      "description": "Student-owned generated test configurations in their personal library."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Student test attempts, progress state, and terminal exam results."
+    }
+  }
+}

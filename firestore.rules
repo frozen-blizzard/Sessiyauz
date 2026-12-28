@@ -1,0 +1,359 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Entity validators (no existing() or diff() inside)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'email', 'university', 'faculty',
+          'course', 'language', 'plan', 'aiUsedThisMonth', 'aiMonthlyLimit',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'email', 'university', 'faculty',
+          'course', 'language', 'plan', 'aiUsedThisMonth', 'aiMonthlyLimit',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 200
+        && data.university is string && data.university.size() <= 160
+        && data.faculty is string && data.faculty.size() <= 160
+        && data.course is string && data.course.size() <= 32
+        && data.language in ['uz', 'ru', 'en']
+        && data.plan in ['free', 'premium']
+        && data.aiUsedThisMonth is number && data.aiUsedThisMonth >= 0 && data.aiUsedThisMonth <= 100000
+        && data.aiMonthlyLimit is number && data.aiMonthlyLimit >= 0 && data.aiMonthlyLimit <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyDocument(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'fileName', 'fileType', 'fileSize', 'subject',
+          'rawTextExcerpt', 'questionCount', 'verifiedCount',
+          'hasOriginalAnswerKey', 'verificationMode', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'fileName', 'fileType', 'fileSize', 'subject',
+          'rawTextExcerpt', 'questionCount', 'verifiedCount',
+          'hasOriginalAnswerKey', 'verificationMode', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+        && data.fileType in ['pdf', 'docx', 'txt', 'pptx', 'jpg', 'png', 'other']
+        && data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 52428800
+        && data.subject is string && data.subject.size() <= 120
+        && data.rawTextExcerpt is string && data.rawTextExcerpt.size() <= 20000
+        && data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 1000
+        && data.verifiedCount is number && data.verifiedCount >= 0 && data.verifiedCount <= 1000
+        && data.hasOriginalAnswerKey is bool
+        && data.verificationMode in ['unset', 'manual', 'ai_suggest', 'ai_compare']
+        && data.status in ['uploaded', 'extracted', 'verifying', 'verified', 'error']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionItem(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'docId', 'number', 'text', 'options',
+          'source', 'difficulty', 'originalAnswerId', 'aiSuggestedAnswerId',
+          'aiConfidence', 'aiExplanation', 'finalAnswerId',
+          'verificationStatus', 'explanation', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'docId', 'number', 'text', 'options',
+          'source', 'difficulty', 'originalAnswerId', 'aiSuggestedAnswerId',
+          'aiConfidence', 'aiExplanation', 'finalAnswerId',
+          'verificationStatus', 'explanation', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.docId)
+        && data.ownerId == request.auth.uid
+        && data.number is number && data.number >= 1 && data.number <= 2000
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 6
+        && data.options[0] is map
+        && data.options[0].keys().hasAll(['id', 'text'])
+        && data.options[0].keys().hasOnly(['id', 'text'])
+        && data.options[0].id is string && data.options[0].id.size() <= 16
+        && data.options[0].text is string && data.options[0].text.size() <= 1000
+        && data.source in ['document', 'ai_generated']
+        && data.difficulty in ['easy', 'medium', 'hard', 'unspecified']
+        && data.originalAnswerId is string && data.originalAnswerId.size() <= 16
+        && data.aiSuggestedAnswerId is string && data.aiSuggestedAnswerId.size() <= 16
+        && data.aiConfidence in ['high', 'medium', 'uncertain', 'none']
+        && data.aiExplanation is string && data.aiExplanation.size() <= 2000
+        && data.finalAnswerId is string && data.finalAnswerId.size() <= 16
+        && data.verificationStatus in ['pending', 'verified', 'disagreement']
+        && data.explanation is string && data.explanation.size() <= 2000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedTest(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'docId', 'title', 'subject', 'questionCount',
+          'timeLimitMinutes', 'randomizeQuestions', 'randomizeOptions',
+          'mode', 'status', 'lastScorePercent', 'attemptCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'docId', 'title', 'subject', 'questionCount',
+          'timeLimitMinutes', 'randomizeQuestions', 'randomizeOptions',
+          'mode', 'status', 'lastScorePercent', 'attemptCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.docId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.subject is string && data.subject.size() <= 120
+        && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 500
+        && data.timeLimitMinutes is number && data.timeLimitMinutes >= 0 && data.timeLimitMinutes <= 360
+        && data.randomizeQuestions is bool
+        && data.randomizeOptions is bool
+        && data.mode in ['practice', 'exam']
+        && data.status in ['ready', 'in_progress', 'completed']
+        && data.lastScorePercent is number && data.lastScorePercent >= 0 && data.lastScorePercent <= 100
+        && data.attemptCount is number && data.attemptCount >= 0 && data.attemptCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'testId', 'docId', 'testTitle', 'subject', 'mode',
+          'questionIds', 'answers', 'optionOrderSeed', 'randomizeOptions',
+          'currentIndex', 'timeLimitSeconds', 'remainingSeconds',
+          'timeSpentSeconds', 'totalQuestions', 'correctCount',
+          'incorrectCount', 'unansweredCount', 'scorePercent', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'testId', 'docId', 'testTitle', 'subject', 'mode',
+          'questionIds', 'answers', 'optionOrderSeed', 'randomizeOptions',
+          'currentIndex', 'timeLimitSeconds', 'remainingSeconds',
+          'timeSpentSeconds', 'totalQuestions', 'correctCount',
+          'incorrectCount', 'unansweredCount', 'scorePercent', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.testId)
+        && isValidId(data.docId)
+        && data.ownerId == request.auth.uid
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 200
+        && data.subject is string && data.subject.size() <= 120
+        && data.mode in ['practice', 'exam']
+        && data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 200
+        && data.questionIds[0] is string && data.questionIds[0].size() <= 128
+        && data.answers is map && data.answers.size() <= 200
+        && data.optionOrderSeed is number && data.optionOrderSeed >= 0
+        && data.randomizeOptions is bool
+        && data.currentIndex is number && data.currentIndex >= 0 && data.currentIndex <= 200
+        && data.timeLimitSeconds is number && data.timeLimitSeconds >= 0 && data.timeLimitSeconds <= 21600
+        && data.remainingSeconds is number && data.remainingSeconds >= 0 && data.remainingSeconds <= 21600
+        && data.timeSpentSeconds is number && data.timeSpentSeconds >= 0 && data.timeSpentSeconds <= 86400
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 200
+        && data.incorrectCount is number && data.incorrectCount >= 0 && data.incorrectCount <= 200
+        && data.unansweredCount is number && data.unansweredCount >= 0 && data.unansweredCount <= 200
+        && data.scorePercent is number && data.scorePercent >= 0 && data.scorePercent <= 100
+        && data.status in ['in_progress', 'completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. User profiles (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().userId == userId
+        && incoming().plan == 'free'
+        && incoming().aiUsedThisMonth == 0
+        && incoming().aiMonthlyLimit == 50
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && isValidId(userId)
+        && isOwner(userId)
+        && incoming().userId == existing().userId
+        && incoming().email == existing().email
+        && incoming().plan == existing().plan
+        && incoming().aiMonthlyLimit == existing().aiMonthlyLimit
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'university', 'faculty', 'course', 'language',
+          'aiUsedThisMonth', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // 2. Study documents
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && isValidStudyDocument(incoming())
+        && incoming().id == docId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidStudyDocument(incoming())
+        && isValidId(docId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fileName', 'subject', 'questionCount', 'verifiedCount',
+          'hasOriginalAnswerKey', 'verificationMode', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(docId) && isSignedIn() && existing().ownerId == request.auth.uid;
+
+      // 3. Questions subcollection (Master Gate checks parent document owner)
+      match /questions/{questionId} {
+        allow get: if isValidId(docId) && isValidId(questionId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(docId)
+          && isValidId(questionId)
+          && isValidQuestionItem(incoming())
+          && incoming().id == questionId
+          && incoming().docId == docId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/documents/$(docId))
+          && get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidQuestionItem(incoming())
+          && isValidId(docId)
+          && isValidId(questionId)
+          && existing().ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().docId == existing().docId
+          && incoming().ownerId == existing().ownerId
+          && incoming().source == existing().source
+          && incoming().originalAnswerId == existing().originalAnswerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'text', 'options', 'difficulty', 'aiSuggestedAnswerId',
+            'aiConfidence', 'aiExplanation', 'finalAnswerId',
+            'verificationStatus', 'explanation', 'updatedAt'
+          ]);
+        allow delete: if isValidId(docId) && isValidId(questionId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // 4. Generated tests
+    match /tests/{testId} {
+      allow get: if isValidId(testId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(testId)
+        && isValidGeneratedTest(incoming())
+        && incoming().id == testId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/documents/$(incoming().docId))
+        && get(/databases/$(database)/documents/documents/$(incoming().docId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidGeneratedTest(incoming())
+        && isValidId(testId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().docId == existing().docId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subject', 'questionCount', 'timeLimitMinutes',
+          'randomizeQuestions', 'randomizeOptions', 'mode',
+          'status', 'lastScorePercent', 'attemptCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(testId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    // 5. Test attempts (terminal state locked when completed)
+    match /attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(attemptId)
+        && isValidTestAttempt(incoming())
+        && incoming().id == attemptId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/tests/$(incoming().testId))
+        && get(/databases/$(database)/documents/tests/$(incoming().testId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidTestAttempt(incoming())
+        && isValidId(attemptId)
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'in_progress'
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().testId == existing().testId
+        && incoming().docId == existing().docId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'answers', 'currentIndex', 'remainingSeconds', 'timeSpentSeconds',
+          'correctCount', 'incorrectCount', 'unansweredCount', 'scorePercent',
+          'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(attemptId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+  }
+}

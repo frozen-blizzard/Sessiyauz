@@ -1,0 +1,6 @@
+{
+  "name": "Sessiya Uz",
+  "description": "O‘zbekiston talabalari uchun AI yordamida hujjatlardan interaktiv test yaratish va imtihonlarga tayyorgarlik platformasi. Yukla. Mashq qil. G‘alaba qozon!",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
