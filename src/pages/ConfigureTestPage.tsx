@@ -27,12 +27,13 @@ export function ConfigureTestPage({
   onCreateAndStart,
 }: ConfigureTestPageProps) {
   const verifiedTotal = countVerifiedQuestions(questions);
+  const maxSelectable = Math.min(verifiedTotal, 200);
   const [title, setTitle] = useState(
     `${document.subject || 'Fan'} — ${document.fileName.replace(/\.[^.]+$/, '')}`
   );
   const [subject, setSubject] = useState(document.subject || 'Umumiy fan');
-  const [questionCount, setQuestionCount] = useState(Math.min(verifiedTotal || 1, 20));
-  const [timeLimitMinutes, setTimeLimitMinutes] = useState(Math.max(5, Math.min(verifiedTotal * 1, 30)));
+  const [questionCount, setQuestionCount] = useState(Math.min(maxSelectable || 1, 20));
+  const [timeLimitMinutes, setTimeLimitMinutes] = useState(Math.max(5, Math.min(maxSelectable * 1, 30)));
   const [randomizeQuestions, setRandomizeQuestions] = useState(true);
   const [randomizeOptions, setRandomizeOptions] = useState(true);
   const [mode, setMode] = useState<TestMode>('practice');
@@ -55,7 +56,7 @@ export function ConfigureTestPage({
       await onCreateAndStart({
         title: title.trim(),
         subject: subject.trim() || 'Umumiy fan',
-        questionCount: Math.max(1, Math.min(verifiedTotal, questionCount)),
+        questionCount: Math.max(1, Math.min(maxSelectable, questionCount)),
         timeLimitMinutes: mode === 'exam' ? Math.max(1, timeLimitMinutes) : Math.max(0, timeLimitMinutes),
         randomizeQuestions,
         randomizeOptions,
@@ -170,18 +171,23 @@ export function ConfigureTestPage({
                 Savollar soni
               </label>
               <span className="text-sm font-bold text-[#4A1F91] tabular-nums">
-                {questionCount} / {verifiedTotal}
+                {Math.min(questionCount, Math.max(1, maxSelectable))} / {maxSelectable}
               </span>
             </div>
             <input
               id="q-count"
               type="range"
               min={1}
-              max={Math.max(1, verifiedTotal)}
-              value={Math.min(questionCount, Math.max(1, verifiedTotal))}
+              max={Math.max(1, maxSelectable)}
+              value={Math.min(questionCount, Math.max(1, maxSelectable))}
               onChange={(e) => setQuestionCount(Number(e.target.value))}
               className="w-full accent-[#4A1F91]"
             />
+            {verifiedTotal > 200 && (
+              <p className="text-[11px] text-[#6B5D8A] mt-1">
+                Bitta urinishda ko‘pi bilan 200 ta tasdiqlangan savol tanlanadi.
+              </p>
+            )}
           </div>
 
           <div>

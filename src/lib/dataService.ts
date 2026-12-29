@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -21,7 +22,7 @@ import type {
   TestAttempt,
   UserProfile,
 } from '../types/models';
-import { sanitizeId, truncateText } from '../utils/quizLogic';
+import { diffChangedQuestions, sanitizeId, truncateText } from '../utils/quizLogic';
 
 const GUEST_STORAGE_KEY = 'sessiya_uz_guest_store_v1';
 
@@ -57,6 +58,9 @@ function writeGuestStore(store: GuestStore): void {
     localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(store));
   } catch (err) {
     console.error('Local preview save failed:', err);
+    throw new Error(
+      'Brauzer xotirasi to‘ldi. Eski hujjat yoki testlarni o‘chirib, qayta urinib ko‘ring.'
+    );
   }
 }
 
@@ -181,6 +185,68 @@ export async function updateUserProfileData(
     });
     return next;
   } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Atomically checks and increments the monthly AI usage counter using a Firestore transaction.
+ * Note: Because this runs from the client under Starter Tier (no IAM service account),
+ * it prevents accidental race conditions and enforces rules (+1 up to aiMonthlyLimit),
+ * but is NOT tamper-proof against a determined verified user bypassing the UI.
+ */
+export async function incrementAiUsageTransaction(profile: UserProfile): Promise<UserProfile> {
+  if (isGuestOwner(profile.userId)) {
+    const store = readGuestStore();
+    const base = store.profile ?? profile;
+    const nextCount = base.aiUsedThisMonth + 1;
+    if (nextCount > base.aiMonthlyLimit) {
+      throw new Error(
+        `Oylik AI limiti (${base.aiMonthlyLimit}) tugagan. Qo‘lda rejimda cheklovsiz davom etishingiz mumkin.`
+      );
+    }
+    const updated: UserProfile = {
+      ...base,
+      aiUsedThisMonth: nextCount,
+      updatedAt: new Date().toISOString(),
+    };
+    store.profile = updated;
+    writeGuestStore(store);
+    return updated;
+  }
+
+  const path = `users/${profile.userId}`;
+  const ref = doc(db, 'users', profile.userId);
+  try {
+    const nextUsed = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error('Foydalanuvchi profili topilmadi.');
+      }
+      const data = snap.data();
+      const currentUsed = Number(data.aiUsedThisMonth ?? 0);
+      const monthlyLimit = Number(data.aiMonthlyLimit ?? 50);
+      if (currentUsed >= monthlyLimit) {
+        throw new Error(
+          `Oylik AI limiti (${monthlyLimit}) tugagan. Qo‘lda rejimda cheklovsiz davom etishingiz mumkin.`
+        );
+      }
+      const incremented = currentUsed + 1;
+      tx.update(ref, {
+        aiUsedThisMonth: incremented,
+        updatedAt: serverTimestamp(),
+      });
+      return incremented;
+    });
+    return {
+      ...profile,
+      aiUsedThisMonth: nextUsed,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Oylik AI limiti')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -390,7 +456,8 @@ export async function saveQuestionUpdates(
   uid: string,
   docId: string,
   updatedQuestions: QuestionItem[],
-  docMetaPatch: Partial<Pick<StudyDocument, 'verifiedCount' | 'verificationMode' | 'status'>>
+  docMetaPatch: Partial<Pick<StudyDocument, 'verifiedCount' | 'verificationMode' | 'status'>>,
+  previousQuestions?: readonly QuestionItem[]
 ): Promise<void> {
   if (isGuestOwner(uid)) {
     const store = readGuestStore();
@@ -402,11 +469,15 @@ export async function saveQuestionUpdates(
     return;
   }
 
+  const changed = previousQuestions
+    ? diffChangedQuestions(previousQuestions, updatedQuestions)
+    : updatedQuestions;
+
   const path = `documents/${docId}/questions`;
   try {
-    for (let i = 0; i < updatedQuestions.length; i += 200) {
+    for (let i = 0; i < changed.length; i += 200) {
       const batch = writeBatch(db);
-      for (const qItem of updatedQuestions.slice(i, i + 200)) {
+      for (const qItem of changed.slice(i, i + 200)) {
         batch.update(doc(db, 'documents', docId, 'questions', qItem.id), {
           text: truncateText(qItem.text, 4000),
           options: qItem.options.slice(0, 6).map((o) => ({
@@ -434,6 +505,21 @@ export async function saveQuestionUpdates(
   }
 }
 
+async function deleteQueryInBatches(
+  buildQuery: () => ReturnType<typeof query>
+): Promise<void> {
+  while (true) {
+    const snap = await getDocs(buildQuery());
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+    if (snap.size < 200) break;
+  }
+}
+
 export async function deleteStudyDocument(uid: string, docId: string): Promise<void> {
   if (isGuestOwner(uid)) {
     const store = readGuestStore();
@@ -447,14 +533,26 @@ export async function deleteStudyDocument(uid: string, docId: string): Promise<v
 
   const path = `documents/${docId}`;
   try {
-    const qs = await loadDocumentQuestions(uid, docId);
-    for (let i = 0; i < qs.length; i += 200) {
-      const batch = writeBatch(db);
-      for (const qItem of qs.slice(i, i + 200)) {
-        batch.delete(doc(db, 'documents', docId, 'questions', qItem.id));
-      }
-      await batch.commit();
-    }
+    // Cascade-delete all questions (no 500 cap), linked attempts, and linked tests owned by uid.
+    await deleteQueryInBatches(() =>
+      query(collection(db, 'documents', docId, 'questions'), where('ownerId', '==', uid), limit(200))
+    );
+    await deleteQueryInBatches(() =>
+      query(
+        collection(db, 'attempts'),
+        where('ownerId', '==', uid),
+        where('docId', '==', docId),
+        limit(200)
+      )
+    );
+    await deleteQueryInBatches(() =>
+      query(
+        collection(db, 'tests'),
+        where('ownerId', '==', uid),
+        where('docId', '==', docId),
+        limit(200)
+      )
+    );
     await deleteDoc(doc(db, 'documents', docId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -558,6 +656,14 @@ export async function deleteGeneratedTest(uid: string, testId: string): Promise<
   }
   const path = `tests/${testId}`;
   try {
+    await deleteQueryInBatches(() =>
+      query(
+        collection(db, 'attempts'),
+        where('ownerId', '==', uid),
+        where('testId', '==', testId),
+        limit(200)
+      )
+    );
     await deleteDoc(doc(db, 'tests', testId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -653,6 +759,59 @@ export async function updateTestAttempt(
       ...patch,
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function completeAttemptWithTestUpdate(
+  attempt: TestAttempt,
+  attemptPatch: {
+    answers: Record<string, string>;
+    timeSpentSeconds: number;
+    remainingSeconds: number;
+    correctCount: number;
+    incorrectCount: number;
+    unansweredCount: number;
+    scorePercent: number;
+    status: 'completed';
+  },
+  linkedTest: GeneratedTest | null,
+  testPatch?: {
+    status: 'completed';
+    lastScorePercent: number;
+    attemptCount: number;
+  }
+): Promise<void> {
+  if (isGuestOwner(attempt.ownerId)) {
+    const store = readGuestStore();
+    const now = new Date().toISOString();
+    store.attempts = store.attempts.map((a) =>
+      a.id === attempt.id ? { ...a, ...attemptPatch, updatedAt: now } : a
+    );
+    if (linkedTest && testPatch) {
+      store.tests = store.tests.map((t) =>
+        t.id === linkedTest.id ? { ...t, ...testPatch, updatedAt: now } : t
+      );
+    }
+    writeGuestStore(store);
+    return;
+  }
+
+  const path = `attempts/${attempt.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'attempts', attempt.id), {
+      ...attemptPatch,
+      updatedAt: serverTimestamp(),
+    });
+    if (linkedTest && testPatch) {
+      batch.update(doc(db, 'tests', linkedTest.id), {
+        ...testPatch,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

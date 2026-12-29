@@ -4,11 +4,19 @@ import { detectFileKind, formatFileSize } from '../utils/quizLogic';
 
 interface UploadPageProps {
   onStartProcessing: (files: File[], subject: string) => void;
+  isGuest?: boolean;
+  onRequestSignIn?: () => void;
 }
 
 const ACCEPTED_EXTENSIONS = '.pdf,.docx,.txt,.pptx,.jpg,.jpeg,.png';
+const MAX_DIRECT_UPLOAD_MB = Math.max(
+  1,
+  Number(import.meta.env.VITE_MAX_UPLOAD_MB as string | undefined) || 4
+);
+const MAX_DIRECT_UPLOAD_BYTES = MAX_DIRECT_UPLOAD_MB * 1024 * 1024;
+const MAX_TEXT_DOC_BYTES = 20 * 1024 * 1024;
 
-export function UploadPage({ onStartProcessing }: UploadPageProps) {
+export function UploadPage({ onStartProcessing, isGuest = false, onRequestSignIn }: UploadPageProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [subject, setSubject] = useState('');
@@ -23,9 +31,12 @@ export function UploadPage({ onStartProcessing }: UploadPageProps) {
 
     for (const file of list) {
       const kind = detectFileKind(file.name, file.type);
+      const isDirectOcrFormat = kind === 'pdf' || kind === 'jpg' || kind === 'png';
       if (kind === 'other') {
         rejected.push(file.name);
-      } else if (file.size > 20 * 1024 * 1024) {
+      } else if (isDirectOcrFormat && file.size > MAX_DIRECT_UPLOAD_BYTES) {
+        rejected.push(`${file.name} (${MAX_DIRECT_UPLOAD_MB} MB dan katta)`);
+      } else if (!isDirectOcrFormat && file.size > MAX_TEXT_DOC_BYTES) {
         rejected.push(`${file.name} (20 MB dan katta)`);
       } else {
         valid.push(file);
@@ -34,7 +45,7 @@ export function UploadPage({ onStartProcessing }: UploadPageProps) {
 
     if (rejected.length > 0) {
       setValidationError(
-        `Quyidagi fayllar qabul qilinmadi: ${rejected.join(', ')}. Faqat PDF, DOCX, TXT, PPTX, JPG yoki PNG (20 MB gacha) yuklang.`
+        `Quyidagi fayllar qabul qilinmadi: ${rejected.join(', ')}. PDF, JPG va PNG fayllar ${MAX_DIRECT_UPLOAD_MB} MB gacha, TXT, DOCX va PPTX hujjatlar esa 20 MB gacha yuklanadi.`
       );
     }
 
@@ -79,6 +90,27 @@ export function UploadPage({ onStartProcessing }: UploadPageProps) {
           tanlashingiz mumkin.
         </p>
       </div>
+
+      {isGuest && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-[#FEF7E0] border border-[#F5C344]/60 text-xs text-[#7A4F00]"
+        >
+          <p className="leading-relaxed">
+            Hujjatlardan AI orqali savol ajratish uchun Google yoki tasdiqlangan elektron pochta
+            orqali kiring. Mehmon rejimida kutubxona va mahalliy mashqlar to‘liq ishlaydi.
+          </p>
+          {onRequestSignIn && (
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="shrink-0 px-4 py-2 rounded-xl bg-[#3B1870] text-white text-xs font-semibold hover:bg-[#2E1259] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Google bilan kirish
+            </button>
+          )}
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="bg-white border border-[#EAE3F7] rounded-2xl p-6 space-y-5">
@@ -135,7 +167,7 @@ export function UploadPage({ onStartProcessing }: UploadPageProps) {
               Fayllarni shu yerga tashlang
             </h2>
             <p className="text-xs text-[#6B5D8A] mt-1.5 mb-5">
-              PDF, DOCX, TXT, PPTX, JPG, PNG (skanerlangan hujjatlar OCR orqali o‘qiladi) · 20 MB gacha
+              PDF, JPG, PNG ({MAX_DIRECT_UPLOAD_MB} MB gacha, OCR bilan) · DOCX, TXT, PPTX (20 MB gacha, qismlarga bo‘lib o‘qiladi)
             </p>
 
             <button

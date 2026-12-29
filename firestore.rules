@@ -88,6 +88,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOption(opt) {
+      return opt is map
+        && opt.keys().hasAll(['id', 'text'])
+        && opt.keys().hasOnly(['id', 'text'])
+        && opt.id is string && opt.id.size() >= 1 && opt.id.size() <= 16
+        && opt.text is string && opt.text.size() <= 1000;
+    }
+
+    function areValidOptions(options) {
+      return options is list && options.size() >= 2 && options.size() <= 6
+        && isValidOption(options[0])
+        && isValidOption(options[1])
+        && (options.size() < 3 || isValidOption(options[2]))
+        && (options.size() < 4 || isValidOption(options[3]))
+        && (options.size() < 5 || isValidOption(options[4]))
+        && (options.size() < 6 || isValidOption(options[5]));
+    }
+
     function isValidQuestionItem(data) {
       return data.keys().hasAll([
           'id', 'ownerId', 'docId', 'number', 'text', 'options',
@@ -107,12 +125,7 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && data.number is number && data.number >= 1 && data.number <= 2000
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
-        && data.options is list && data.options.size() >= 2 && data.options.size() <= 6
-        && data.options[0] is map
-        && data.options[0].keys().hasAll(['id', 'text'])
-        && data.options[0].keys().hasOnly(['id', 'text'])
-        && data.options[0].id is string && data.options[0].id.size() <= 16
-        && data.options[0].text is string && data.options[0].text.size() <= 1000
+        && areValidOptions(data.options)
         && data.source in ['document', 'ai_generated']
         && data.difficulty in ['easy', 'medium', 'hard', 'unspecified']
         && data.originalAnswerId is string && data.originalAnswerId.size() <= 16
@@ -145,7 +158,7 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.subject is string && data.subject.size() <= 120
-        && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 500
+        && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 200
         && data.timeLimitMinutes is number && data.timeLimitMinutes >= 0 && data.timeLimitMinutes <= 360
         && data.randomizeQuestions is bool
         && data.randomizeOptions is bool
@@ -223,6 +236,13 @@ service cloud.firestore {
         && incoming().email == existing().email
         && incoming().plan == existing().plan
         && incoming().aiMonthlyLimit == existing().aiMonthlyLimit
+        && (
+          incoming().aiUsedThisMonth == existing().aiUsedThisMonth
+          || (
+            incoming().aiUsedThisMonth == existing().aiUsedThisMonth + 1
+            && incoming().aiUsedThisMonth <= existing().aiMonthlyLimit
+          )
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([

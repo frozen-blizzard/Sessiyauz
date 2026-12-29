@@ -18,6 +18,7 @@ export interface ProcessingTaskItem {
   message?: string;
   document?: StudyDocument;
   warnings?: string[];
+  progressLabel?: string;
 }
 
 interface ProcessingPageProps {
@@ -70,7 +71,7 @@ export function ProcessingPage({
                     {formatFileSize(task.fileSize)}
                     {' · '}
                     {task.status === 'queued' && 'Navbatda'}
-                    {task.status === 'processing' && 'Tahlil qilinmoqda...'}
+                    {task.status === 'processing' && (task.progressLabel || 'Tahlil qilinmoqda...')}
                     {task.status === 'done' && task.document && `${task.document.questionCount} ta savol ajratildi`}
                     {task.status === 'error' && 'Qayta ishlanmadi'}
                   </p>

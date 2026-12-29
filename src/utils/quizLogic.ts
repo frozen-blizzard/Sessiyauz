@@ -210,3 +210,406 @@ export function truncateText(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
   return value.slice(0, maxLength);
 }
+
+export interface AnswerKeyProgress {
+  totalQuestions: number;
+  identifiedCount: number;
+  missingCount: number;
+  progressPercent: number;
+  missingQuestionIds: string[];
+  missingQuestionNumbers: number[];
+  pendingAiSuggestionCount: number;
+  disagreementCount: number;
+  uncertainCount: number;
+}
+
+/**
+ * Computes live progress and missing answer key metrics for the Answer Key Selection workflow.
+ */
+export function getAnswerKeyProgress(
+  questions: readonly Pick<
+    QuestionItem,
+    'id' | 'number' | 'finalAnswerId' | 'originalAnswerId' | 'aiSuggestedAnswerId' | 'aiConfidence'
+  >[]
+): AnswerKeyProgress {
+  let identifiedCount = 0;
+  let pendingAiSuggestionCount = 0;
+  let disagreementCount = 0;
+  let uncertainCount = 0;
+  const missingQuestionIds: string[] = [];
+  const missingQuestionNumbers: number[] = [];
+
+  for (const q of questions) {
+    const hasFinal = Boolean(q.finalAnswerId && q.finalAnswerId.trim().length > 0);
+    const hasAi = Boolean(q.aiSuggestedAnswerId && q.aiSuggestedAnswerId.trim().length > 0);
+    const hasOrig = Boolean(q.originalAnswerId && q.originalAnswerId.trim().length > 0);
+
+    if (hasFinal) {
+      identifiedCount += 1;
+    } else {
+      missingQuestionIds.push(q.id);
+      missingQuestionNumbers.push(q.number);
+      if (hasAi) {
+        pendingAiSuggestionCount += 1;
+      }
+    }
+
+    if (
+      hasOrig &&
+      hasAi &&
+      q.originalAnswerId.trim().toUpperCase() !== q.aiSuggestedAnswerId.trim().toUpperCase()
+    ) {
+      disagreementCount += 1;
+    }
+
+    if (q.aiConfidence === 'uncertain') {
+      uncertainCount += 1;
+    }
+  }
+
+  const totalQuestions = questions.length;
+  const missingCount = missingQuestionIds.length;
+  const progressPercent =
+    totalQuestions === 0 ? 0 : Math.round((identifiedCount / totalQuestions) * 100);
+
+  return {
+    totalQuestions,
+    identifiedCount,
+    missingCount,
+    progressPercent,
+    missingQuestionIds,
+    missingQuestionNumbers,
+    pendingAiSuggestionCount,
+    disagreementCount,
+    uncertainCount,
+  };
+}
+
+export interface AiSuggestionInput {
+  id: string;
+  aiSuggestedAnswerId: string;
+  aiConfidence: AiConfidence;
+  aiExplanation: string;
+}
+
+/**
+ * Splits large question banks (e.g. 200 questions) into safe server-sized batches.
+ */
+export function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
+  const safeSize = Math.max(1, Math.floor(chunkSize));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+
+/**
+ * AI Auto Mode merge: assigns AI answers ONLY to questions without a user-confirmed
+ * finalAnswerId. Never silently overwrites existing user-confirmed answers or originalAnswerId.
+ */
+export function applyAiAutoAnswersSafely(
+  questions: readonly QuestionItem[],
+  suggestions: readonly AiSuggestionInput[],
+  timestampIso: string
+): {
+  questions: QuestionItem[];
+  autoFilledCount: number;
+  preservedConfirmedCount: number;
+  stillMissingCount: number;
+} {
+  const suggestionMap = new Map(suggestions.map((s) => [s.id, s]));
+  let autoFilledCount = 0;
+  let preservedConfirmedCount = 0;
+
+  const updated = questions.map((q) => {
+    const hasConfirmed = Boolean(q.finalAnswerId && q.finalAnswerId.trim().length > 0);
+    const sug = suggestionMap.get(q.id);
+
+    if (hasConfirmed) {
+      preservedConfirmedCount += 1;
+      if (!sug) return q;
+      return {
+        ...q,
+        aiSuggestedAnswerId: sug.aiSuggestedAnswerId || q.aiSuggestedAnswerId,
+        aiConfidence: sug.aiConfidence,
+        aiExplanation: sug.aiExplanation || q.aiExplanation,
+      };
+    }
+
+    if (!sug) return q;
+
+    const validAi = Boolean(sug.aiSuggestedAnswerId && sug.aiSuggestedAnswerId.trim().length > 0);
+    const validOption = validAi
+      ? q.options.some((o) => o.id.toUpperCase() === sug.aiSuggestedAnswerId.trim().toUpperCase())
+      : false;
+
+    const finalAnswerId =
+      validOption && sug.aiConfidence !== 'uncertain'
+        ? sug.aiSuggestedAnswerId.trim().toUpperCase()
+        : '';
+    if (finalAnswerId) {
+      autoFilledCount += 1;
+    }
+
+    return {
+      ...q,
+      aiSuggestedAnswerId: validOption ? sug.aiSuggestedAnswerId.trim().toUpperCase() : '',
+      aiConfidence: sug.aiConfidence,
+      aiExplanation: sug.aiExplanation,
+      finalAnswerId,
+      verificationStatus: classifyVerificationStatus(
+        q.originalAnswerId,
+        validOption ? sug.aiSuggestedAnswerId : '',
+        finalAnswerId,
+        sug.aiConfidence
+      ),
+      updatedAt: timestampIso,
+    };
+  });
+
+  const stillMissingCount = updated.filter(
+    (q) => !q.finalAnswerId || q.finalAnswerId.trim().length === 0
+  ).length;
+
+  return {
+    questions: updated,
+    autoFilledCount,
+    preservedConfirmedCount,
+    stillMissingCount,
+  };
+}
+
+/**
+ * AI Assisted Mode merge: stores AI suggestions & explanations for review without
+ * overwriting finalAnswerId or originalAnswerId. User explicitly accepts, rejects, or edits.
+ */
+export function applyAiAssistedSuggestionsSafely(
+  questions: readonly QuestionItem[],
+  suggestions: readonly AiSuggestionInput[],
+  timestampIso: string
+): {
+  questions: QuestionItem[];
+  suggestedCount: number;
+  preservedConfirmedCount: number;
+} {
+  const suggestionMap = new Map(suggestions.map((s) => [s.id, s]));
+  let suggestedCount = 0;
+  let preservedConfirmedCount = 0;
+
+  const updated = questions.map((q) => {
+    const hasConfirmed = Boolean(q.finalAnswerId && q.finalAnswerId.trim().length > 0);
+    if (hasConfirmed) {
+      preservedConfirmedCount += 1;
+    }
+    const sug = suggestionMap.get(q.id);
+    if (!sug) return q;
+
+    const normalizedAi = (sug.aiSuggestedAnswerId || '').trim().toUpperCase();
+    const validOption = normalizedAi
+      ? q.options.some((o) => o.id.toUpperCase() === normalizedAi)
+      : false;
+    if (validOption) {
+      suggestedCount += 1;
+    }
+
+    return {
+      ...q,
+      aiSuggestedAnswerId: validOption ? normalizedAi : '',
+      aiConfidence: sug.aiConfidence,
+      aiExplanation: sug.aiExplanation,
+      verificationStatus: classifyVerificationStatus(
+        q.originalAnswerId,
+        validOption ? normalizedAi : '',
+        q.finalAnswerId,
+        sug.aiConfidence
+      ),
+      updatedAt: hasConfirmed ? q.updatedAt : timestampIso,
+    };
+  });
+
+  return {
+    questions: updated,
+    suggestedCount,
+    preservedConfirmedCount,
+  };
+}
+
+export interface MappedAuthError {
+  kind: 'cancelled' | 'account_exists' | 'popup_blocked' | 'config' | 'error';
+  message: string;
+}
+
+export function mapAuthErrorToUzbek(errorCodeOrMessage: string): MappedAuthError {
+  const text = errorCodeOrMessage || '';
+
+  if (text.includes('popup-closed-by-user') || text.includes('cancelled-popup-request')) {
+    return {
+      kind: 'cancelled',
+      message: 'Kirish oynasi yopildi. Istagan vaqtda qayta urinib ko‘rishingiz mumkin.',
+    };
+  }
+  if (text.includes('account-exists-with-different-credential')) {
+    return {
+      kind: 'account_exists',
+      message:
+        'Bu elektron pochta manzili bilan parolli akkaunt mavjud. Google akkauntingizni bog‘lash uchun parolingizni kiriting.',
+    };
+  }
+  if (text.includes('popup-blocked')) {
+    return {
+      kind: 'popup_blocked',
+      message:
+        'Brauzer qalqib chiquvchi oynani blokladi. Sahifa orqali yo‘naltirish (redirect) ishlatilmoqda yoki ruxsat berib qayta urining.',
+    };
+  }
+  if (text.includes('operation-not-allowed')) {
+    return {
+      kind: 'config',
+      message:
+        'Bu kirish usuli Firebase Console’da hali yoqilmagan. Authentication → Sign-in method bo‘limidan Email/Password provayderini yoqing yoki Google bilan davom eting.',
+    };
+  }
+  if (text.includes('email-already-in-use')) {
+    return {
+      kind: 'error',
+      message:
+        'Bu elektron pochta bilan akkaunt allaqachon ro‘yxatdan o‘tgan. “Kirish” bo‘limidan kiring yoki Google bilan davom eting.',
+    };
+  }
+  if (text.includes('invalid-credential') || text.includes('wrong-password') || text.includes('user-not-found')) {
+    return {
+      kind: 'error',
+      message: 'Elektron pochta yoki parol noto‘g‘ri. Ma’lumotlarni tekshirib qayta urining.',
+    };
+  }
+  if (text.includes('weak-password')) {
+    return {
+      kind: 'error',
+      message: 'Parol juda qisqa. Kamida 6 ta belgi kiriting.',
+    };
+  }
+  if (text.includes('invalid-email')) {
+    return {
+      kind: 'error',
+      message: 'Elektron pochta manzili noto‘g‘ri formatda kiritilgan.',
+    };
+  }
+  if (text.includes('too-many-requests')) {
+    return {
+      kind: 'error',
+      message: 'Juda ko‘p urinish qilindi. Birozdan so‘ng qayta urinib ko‘ring.',
+    };
+  }
+  if (text.includes('network-request-failed')) {
+    return {
+      kind: 'error',
+      message: 'Internet aloqasi uzildi. Aloqani tekshirib qayta urinib ko‘ring.',
+    };
+  }
+  if (text.includes('unauthorized-domain')) {
+    return {
+      kind: 'config',
+      message:
+        'Ushbu domen Firebase Authentication’da ruxsat berilgan domenlar ro‘yxatiga qo‘shilmagan.',
+    };
+  }
+  return {
+    kind: 'error',
+    message: 'Kirishda xatolik yuz berdi. Iltimos, qayta urinib ko‘ring.',
+  };
+}
+
+/**
+ * Splits extracted document text into safe chunks without dropping characters,
+ * preferring paragraph or numbered-question boundaries.
+ */
+export function splitTextIntoExtractionChunks(text: string, maxChars = 14000): string[] {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+  const safeMax = Math.max(500, Math.floor(maxChars));
+  if (normalized.length <= safeMax) return [normalized];
+
+  const chunks: string[] = [];
+  let cursor = 0;
+
+  while (cursor < normalized.length) {
+    const remaining = normalized.length - cursor;
+    if (remaining <= safeMax) {
+      const tail = normalized.slice(cursor).trim();
+      if (tail) chunks.push(tail);
+      break;
+    }
+
+    const windowText = normalized.slice(cursor, cursor + safeMax);
+    const minBreak = Math.floor(safeMax * 0.55);
+
+    // Prefer blank-line boundary, then new numbered question, then single newline, then space.
+    let splitIdx = windowText.lastIndexOf('\n\n');
+    if (splitIdx < minBreak) {
+      const numberedMatch = Array.from(windowText.matchAll(/\n(?=\d{1,4}[.)]\s)/g));
+      const lastNumbered = numberedMatch.length > 0 ? numberedMatch[numberedMatch.length - 1].index : -1;
+      if (typeof lastNumbered === 'number' && lastNumbered >= minBreak) {
+        splitIdx = lastNumbered;
+      }
+    }
+    if (splitIdx < minBreak) {
+      splitIdx = windowText.lastIndexOf('\n');
+    }
+    if (splitIdx < minBreak) {
+      splitIdx = windowText.lastIndexOf(' ');
+    }
+    if (splitIdx < minBreak) {
+      splitIdx = safeMax;
+    }
+
+    const chunk = normalized.slice(cursor, cursor + splitIdx).trim();
+    if (chunk) chunks.push(chunk);
+    cursor += splitIdx;
+    while (cursor < normalized.length && /\s/.test(normalized[cursor])) {
+      cursor += 1;
+    }
+  }
+
+  return chunks;
+}
+
+/**
+ * Returns only questions whose editable fields differ from the previous snapshot,
+ * avoiding unnecessary Firestore write quota usage when editing a few items in a 200-question set.
+ */
+export function diffChangedQuestions(
+  previous: readonly QuestionItem[],
+  next: readonly QuestionItem[]
+): QuestionItem[] {
+  const prevMap = new Map(previous.map((q) => [q.id, q]));
+  const changed: QuestionItem[] = [];
+
+  for (const item of next) {
+    const prev = prevMap.get(item.id);
+    if (!prev) {
+      changed.push(item);
+      continue;
+    }
+    const optionsChanged =
+      prev.options.length !== item.options.length ||
+      prev.options.some(
+        (opt, idx) => opt.id !== item.options[idx]?.id || opt.text !== item.options[idx]?.text
+      );
+    if (
+      prev.text !== item.text ||
+      optionsChanged ||
+      prev.difficulty !== item.difficulty ||
+      prev.aiSuggestedAnswerId !== item.aiSuggestedAnswerId ||
+      prev.aiConfidence !== item.aiConfidence ||
+      prev.aiExplanation !== item.aiExplanation ||
+      prev.finalAnswerId !== item.finalAnswerId ||
+      prev.verificationStatus !== item.verificationStatus ||
+      prev.explanation !== item.explanation
+    ) {
+      changed.push(item);
+    }
+  }
+
+  return changed;
+}
